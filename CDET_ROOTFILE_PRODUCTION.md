@@ -1,309 +1,194 @@
-# Producing CDet ROOT Files with `jlab-HPC`
+# CDet ROOT production with GEM tracking and HEEP
 
-This guide documents the CDet replay workflow on the `cdet` branch of the
-`jlab-HPC` repository (also referred to locally as `gocdethpc`). It describes
-the currently maintained SWIF2 path:
+The recommended GEp workflow is:
 
 ```text
-submit-many-cdet-jobs.sh (optional multi-run wrapper)
-    -> submit-cdet-jobs.sh
-        -> run-cdet-replay.sh
-            -> SBS-replay/replay/replay_CDet.C
-                -> cdet_<run>_*.root
+cdet-replay-runs.sh (plain run-number list)
+    -> cdet-replay-main.sh (single run or list; SWIF2 or ifarm)
+        -> run-cdet-gep-replay.sh
+            -> SBS-replay/replay/replay_gep.C
+                -> cdet_gep5_*.root
 ```
 
-The submit script finds/stages raw EVIO files and creates jobs. The run script
-sets up Analyzer and SBS-offline, compiles `replay_CDet.C` in a private build
-directory for each job, runs the replay, and copies the resulting ROOT file to
-the requested output directory.
+This uses the **full GEp replay**, with GEMs enabled (`dogems=1`), tracking
+enabled (`nontrackingmode=0`), and full output (`requiretrack=0`). In the
+current companion SBS-replay checkout, `replay_gep.C` sets up CDet raw hits
+and pulse candidates, and `replay_gep.odef` includes `replay_CDet.odef`, the
+FT/FPP GEM definitions, SBS tracks, and HEEP definitions.
 
-## 1. Requirements
+It does **not** execute the standalone `replay_CDet.C`: that macro currently
+sets up CDet/ECal/HCal but does not instantiate GEM trackers or the HEEP
+module. Header includes and a `dogems` parameter alone do not enable them.
+The older CDet-only scripts remain available (see below).
 
-Run these scripts on a Jefferson Lab machine with access to:
+## Setup
 
-- SWIF2 and the JLab batch farm (for normal production), or an ifarm host for
-  local testing;
-- the GEp raw-data storage under `/mss/halla/sbs/GEp/raw` and
-  `/cache/halla/sbs/GEp/raw`;
-- working Analyzer, SBS-offline, and SBS-replay installations;
-- an SBS-replay checkout containing `replay/replay_CDet.C`, its output
-  definitions, cut definitions, and database files;
-- a writable output location, normally under `/volatile/halla/sbs/$USER`.
-
-The software versions used to build SBS-offline must be compatible with the
-Analyzer/ROOT environment selected in `setenv.sh`.
-
-## 2. Obtain the correct branch
+Run on JLab with access to SWIF2, the GEp MSS/cache storage, and compatible
+Analyzer, SBS-offline and SBS-replay installations. Configure `setenv.sh`:
 
 ```bash
-git clone git@github.com:btspaude/jlab-HPC.git
-cd jlab-HPC
-git checkout cdet
-```
-
-If the repository already exists:
-
-```bash
-cd /path/to/jlab-HPC
-git checkout cdet
-git pull origin cdet
-```
-
-## 3. Configure `setenv.sh`
-
-Edit `setenv.sh` before submitting anything. At minimum, set these paths for
-your account:
-
-```bash
-export SCRIPT_DIR=/path/to/jlab-HPC
 export SBSOFFLINE=/path/to/sbs_devel/install
 export SBS_REPLAY=/path/to/SBS-replay
-```
-
-The default and recommended environment uses the Hall A module files:
-
-```bash
 ANAVER='1.7.12-sbs6'
 useJLABENV=0
+export GEP_DATA_PATH=halla/sbs/GEp/raw
 ```
 
-When `useJLABENV=0`, `ANAVER` selects the Analyzer module and `ANALYZER` is not
-used. If `useJLABENV=1`, set both `JLABENV` and `ANALYZER` to compatible,
-existing installations.
+Keep the Analyzer version consistent with your SBS-offline build. With
+`useJLABENV=1`, also configure `ANALYZER` and `JLABENV`. The checked-in paths
+are account-specific; review them before use. The new scripts locate each
+other relative to their own directory and do not depend on `SCRIPT_DIR`.
+Use `--config /path/to/environment.sh` to source an alternative configuration.
+Use a working directory without whitespace for ROOT/ACLiC compilation.
 
-`submit-cdet-jobs.sh` also expects `OUT_DIR`, but the current `setenv.sh` does
-not define it. Export it before submitting, or add it to your personal copy of
-`setenv.sh`:
+The SBS-replay checkout on the farm must contain the CDet-capable GEp macro
+and output definitions described above, and the required calibration databases.
+Changing the filename cannot add detector information. The runner checks each
+produced ROOT file for tree `T` and these branch families before copying it:
 
-```bash
-export OUT_DIR=/volatile/halla/sbs/$USER/cdet
-mkdir -p "$OUT_DIR"
-```
+- `earm.cdet.*`
+- `sbs.gemFT.*`
+- `sbs.gemFPP.*`
+- `sbs.tr.*`
+- `heep.*`
 
-Do not copy another user's paths unchanged. In particular, the checked-in
-`setenv.sh` and `submit-many-cdet-jobs.sh` contain account-specific paths that
-must be changed for a different user.
+Branch presence does not guarantee a reconstructed track or valid HEEP
+kinematics in every event. Apply the relevant track selections and
+`heep.datavalid` in analysis. This is the full GEp detector configuration;
+other raw-output settings can differ from the standalone CDet macro (for
+example, the current GEp macro disables HCal raw-hit storage).
 
-## 4. Replay one run
+## Replay a text list
 
-The single-run interface is:
+Create `my_runs.txt` with **one run number per line and no metadata header**:
 
 ```text
-./submit-cdet-jobs.sh RUN NEVENTS MIN_SEGMENT MAX_SEGMENT RUN_ON_IFARM
-```
-
-Arguments:
-
-| Argument | Meaning |
-|---|---|
-| `RUN` | GEp run number |
-| `NEVENTS` | Events to process per replay job; use `-1` for all events |
-| `MIN_SEGMENT` | First EVIO segment number |
-| `MAX_SEGMENT` | Last EVIO segment number, inclusive |
-| `RUN_ON_IFARM` | `0` submits through SWIF2; `1` runs serially on the current ifarm |
-
-For example, submit segments 0 through 100 of run 5710 and process all events:
-
-```bash
-./submit-cdet-jobs.sh 5710 -1 0 100 0
-```
-
-The script displays the workflow name and output path and asks whether they are
-correct. Because the workflow name is initially blank, answer `n` and provide
-a unique workflow name and your output directory:
-
-```text
-Do they look good? [y/n] n
-Enter desired workflowname : cdet_5710_my_replay
-Enter desired outdirpath   : /volatile/halla/sbs/<username>/cdet
-```
-
-The script creates and starts the workflow automatically. Use a new workflow
-name when repeating a production replay unless you deliberately intend to
-operate on an existing workflow.
-
-### Small ifarm test
-
-Before launching a large workflow, test one segment and a limited number of
-events interactively:
-
-```bash
-./submit-cdet-jobs.sh 5710 10000 0 0 1
-```
-
-With `RUN_ON_IFARM=1`, no SWIF2 workflow is created. The replay runs in the
-current working directory. This is useful for validating paths, database
-selection, compilation, and output before production submission.
-
-## 5. Replay several runs
-
-Place one run number per line in a text file. Blank lines and lines beginning
-with `#` are ignored:
-
-```text
-# cross-target calibration runs
-4344
+# calibration runs
 5710
 6077
 ```
 
-Before using the wrapper, edit this line in `submit-many-cdet-jobs.sh` so it
-points to your own volatile directory:
+Blank lines, surrounding whitespace, CRLF files, and `#` comments are accepted.
+Duplicate runs and malformed lines are rejected before any submission.
 
 ```bash
-OUTDIR="/volatile/halla/sbs/$USER/cdet"
+# Preview commands and inputs without creating directories or submitting jobs:
+./cdet-replay-runs.sh --dry-run my_runs.txt cdet_calib_v1 /volatile/halla/sbs/$USER/cdet_calib_v1
+
+# Submit and start one workflow containing all runs:
+./cdet-replay-runs.sh my_runs.txt cdet_calib_v1 /volatile/halla/sbs/$USER/cdet_calib_v1
 ```
 
-Then run:
-
-```bash
-./submit-many-cdet-jobs.sh my_runs.txt calibration_v1
-```
-
-For each run, the wrapper creates a workflow named
-`cdet_<run>_calibration_v1` and calls:
-
-```bash
-./submit-cdet-jobs.sh <run> -1 0 100 0
-```
-
-Therefore, the current wrapper always requests all events and segment numbers
-0 through 100. To use different event or segment limits, edit that invocation
-or submit each run directly with `submit-cdet-jobs.sh`.
-
-## 6. What each job does
-
-For a requested segment `N`, `submit-cdet-jobs.sh` looks for:
+The wrapper interface is:
 
 ```text
-gep5_<run>.evio.0.N
+cdet-replay-runs.sh [--dry-run] [--config FILE] RUNS.txt WORKFLOW OUTDIR [MAX_SEGMENT [SEGMENTS_PER_JOB [NEVENTS [RUN_ON_IFARM]]]]
 ```
 
-It checks the MSS copy and asks SWIF2 to stage the corresponding cache/MSS
-input. Jobs for segments greater than zero also stage stream 0, segment 0,
-which supplies the initial run information needed by the replay.
-
-`run-cdet-replay.sh` then:
-
-1. loads the selected Analyzer environment;
-2. sources `SBSOFFLINE/bin/sbsenv.sh`;
-3. sets `ANALYZER_CONFIGPATH`, `DB_DIR`, `OUT_DIR`, and `LOG_DIR`;
-4. copies the SBS `.rootrc` into the job working directory;
-5. creates a job-private ACLiC directory;
-6. compiles and loads `${SBS_REPLAY}/replay/replay_CDet.C+`;
-7. calls `replay_CDet(run, nevents, firstevent, "gep5", segment, 1)`;
-8. copies every generated `cdet_<run>_*.root` file into
-   `<outdir>/rootfiles/`.
-
-The job-private compilation directory prevents simultaneous jobs from writing
-the same ACLiC products into the shared SBS-replay checkout.
-
-`replay_CDet.C` currently requests streams 0 through 2. Missing candidate
-stream files are skipped by `MultiFileRun`, but the submit script's initial
-existence test is specifically for stream 0.
-
-## 7. Output files
-
-Successful files are copied to:
-
-```text
-<outdir>/rootfiles/
-```
-
-For a full-segment replay, the usual name is similar to:
-
-```text
-cdet_5710_stream0_2_seg0_0.root
-```
-
-When a positive event limit is supplied, the filename also includes the first
-event and requested event count. Exact naming is controlled by
-`SBS_REPLAY/replay/replay_CDet.C`.
-
-Confirm output after the jobs finish:
+Defaults are last segment **100 inclusive**, **one segment and one stream per
+job**, **all events** (`-1`), and **SWIF2** (`0`). First physics event is 1.
+`SEGMENTS_PER_JOB` must be 1; it retains the SBS-style argument position.
+All runs, segments and streams in the list belong to the same workflow.
+For example, request segments 0–20, each split into its available streams:
 
 ```bash
-find "$OUT_DIR/rootfiles" -maxdepth 1 -name 'cdet_5710_*.root' -ls
+./cdet-replay-runs.sh my_runs.txt cdet_calib_v2 /volatile/halla/sbs/$USER/cdet_calib_v2 20 1
 ```
 
-## 8. Monitor and manage SWIF2 workflows
+Use a new workflow name and output directory for each production pass.
+ROOT files already present at the destination are not overwritten.
 
-```bash
-swif2 status cdet_5710_my_replay
-swif2 retry-jobs cdet_5710_my_replay -problem SLURM_NODE_FAIL
-swif2 retry-jobs cdet_5710_my_replay -problem SLURM_FAILED
-```
+## Replay a single run
 
-To cancel and delete a workflow:
-
-```bash
-swif2 cancel cdet_5710_my_replay -delete
-```
-
-The repository also contains `misc/swif2-retry.sh`, which runs a workflow and
-retries jobs with the two failure types shown above.
-
-## 9. Validation checklist
-
-Before treating a replay as production-ready, verify:
-
-- `setenv.sh` points to your `jlab-HPC`, SBS-offline install, and SBS-replay
-  checkout;
-- the SBS-replay branch and database constants are the versions you intend to
-  use;
-- `${SBS_REPLAY}/replay/replay_CDet.C` exists;
-- the selected Analyzer environment matches the SBS-offline build;
-- the raw run and requested segments exist;
-- a one-segment ifarm test produces a readable ROOT file;
-- the production workflow finishes without failed or abandoned jobs;
-- the expected number of files appears under `<outdir>/rootfiles/`;
-- the output tree contains the CDet and ECal variables needed by the downstream
-  analysis.
-
-## 10. Common problems
-
-### `SCRIPT_DIR`, `SBSOFFLINE`, or `SBS_REPLAY` is invalid
-
-Correct the corresponding entry in `setenv.sh`. `SBSOFFLINE` must be the
-installation prefix containing `bin/sbsenv.sh`, not merely the source tree.
-
-### The workflow name is empty
-
-The single-run script initializes `workflowname` as blank. At its prompt,
-answer `n` and enter a workflow name before a farm submission.
-
-### A segment is silently not submitted
-
-The submit script only enters its submission block when this file exists:
+The main entry point follows the SBS argument order through `RUN_ON_IFARM`,
+then takes explicit output/workflow settings. It has no interactive prompts:
 
 ```text
-/mss/halla/sbs/GEp/raw/gep5_<run>.evio.0.<segment>
+cdet-replay-main.sh [--dry-run] [--config FILE] RUN_OR_LIST PREFIX FIRSTEVENT NEVENTS MAX_SEGMENT SEGMENTS_PER_JOB RUN_ON_IFARM OUTDIR [WORKFLOW]
 ```
 
-Check the run number, segment range, raw-data location, and file availability.
+`PREFIX` must be `gep5`. GEMs and HEEP are always enabled in this entry point.
+`NEVENTS` is a per-job limit, not a total shared among jobs. `FIRSTEVENT=1`
+starts with the first physics event; 0 is accepted for SBS script compatibility.
+`WORKFLOW` is required for SWIF2 and ignored for local execution.
 
-### The replay reports that no ROOT output was produced
+```bash
+# Small ifarm test: segment 0, up to 10,000 events per stream, run serially:
+./cdet-replay-main.sh 5710 gep5 1 10000 0 1 1 /volatile/halla/sbs/$USER/cdet_smoke
 
-Inspect the job output for an Analyzer compilation/runtime error, a missing raw
-file, or incorrect SBS-replay configuration. `run-cdet-replay.sh` exits with an
-error when no `cdet_<run>_*.root` file exists in the job directory.
+# Farm: all events, segments 0–100, one job per segment/stream:
+./cdet-replay-main.sh 5710 gep5 1 -1 100 1 0 /volatile/halla/sbs/$USER/cdet_v1 cdet_5710_v1
+```
 
-### ROOT/ACLiC compilation fails
+## Staging and output
 
-Confirm that the active Analyzer/ROOT module is the environment used to build
-SBS-offline, and that `source "$SBSOFFLINE/bin/sbsenv.sh"` succeeds.
+The planner scans streams 0–2 independently and creates one job for each
+existing segment/stream file, matching upstream's GEp submission behavior.
+For segment 1 with all three streams present, one workflow contains:
 
-### Output goes to another user's directory
+| Job | Stream processed | Segment processed |
+| --- | --- | --- |
+| `cdet_5710_segment1_stream0` | 0 | 1 |
+| `cdet_5710_segment1_stream1` | 1 | 1 |
+| `cdet_5710_segment1_stream2` | 2 | 1 |
 
-Update both `OUT_DIR` and the hard-coded `OUTDIR` in
-`submit-many-cdet-jobs.sh`. The checked-in versions currently reflect a
-specific user's setup.
+Each job stages its own file plus stream 0, segment 0 for run initialization
+(without duplicating that input when it is itself the job's file). The replay
+processes only the selected stream and segment. Missing files are skipped;
+files in other streams or later segments are still submitted. Farm paths
+use `/mss/halla/sbs/GEp/raw` and `/cache/halla/sbs/GEp/raw` (not `/cache/mss`).
+For local runs, the planner scans the cache; ensure all desired streams are
+already cached. It cannot stage missing streams during an ifarm replay.
 
-## 11. Scripts not recommended for this workflow
+Each job uses a private directory for `.rootrc`, ACLiC, logs and ROOT output.
+The runner calls:
 
-The repository contains experimental SLURM compatibility scripts. Their
-interfaces and replay commands do not currently match the maintained CDet
-SWIF2 chain in every detail. Use `submit-cdet-jobs.sh` (or
-`submit-many-cdet-jobs.sh`) with `run-cdet-replay.sh` unless the SLURM scripts
-have first been reviewed and adapted for the target system.
+```cpp
+replay_gep(run, nevents, firstevent, "gep5", segment, 1,
+           stream, 0, 0, stream, 1, 0, 0);
+```
 
+Successful output gets `cdet_` prepended to the macro-generated filename:
+
+```text
+<OUTDIR>/rootfiles/cdet_gep5_fullreplay_5710_stream0_0_seg1_1.root
+<OUTDIR>/rootfiles/cdet_gep5_fullreplay_5710_stream1_1_seg1_1.root
+<OUTDIR>/rootfiles/cdet_gep5_fullreplay_5710_stream2_2_seg1_1.root
+```
+
+Event-limited files retain the macro's `firstevent` and `nevent` suffixes.
+Console output is saved under `<OUTDIR>/logs/` with the segment and stream
+in each log filename. Failed jobs exit nonzero and
+retain their private files for diagnosis (farm retention still depends on
+SWIF2). If an `add-job` call fails, the script stops without starting the
+partially populated workflow. Review its state before retrying.
+
+```bash
+swif2 status cdet_calib_v1
+swif2 retry-jobs cdet_calib_v1 -problem SLURM_FAILED
+```
+
+A small real ifarm replay is still required to validate your installed
+libraries, DB configuration, raw data and reconstructed physics before a
+large submission.
+
+## Legacy CDet-only workflow
+
+`submit-cdet-jobs.sh -> run-cdet-replay.sh -> replay_CDet.C` is unchanged.
+Its five arguments are `RUN NEVENTS MIN_SEGMENT MAX_SEGMENT RUN_ON_IFARM`,
+followed by interactive workflow/output prompts. Its ROOT files are named
+`cdet_<run>_*.root`; it does not provide GEM tracking or HEEP with the current
+standalone macro. `submit-many-cdet-jobs.sh` is the older wrapper with
+hard-coded paths and limits. Use the new `cdet-replay-runs.sh` for this full
+GEp workflow. The older SLURM compatibility scripts are separate interfaces.
+
+## Local regression checks
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+These tests use fake raw files and a mock SWIF2 executable. When ROOT is
+available, a small synthetic replay macro also exercises the real ROOT driver,
+branch validation, output naming and isolation. These are infrastructure tests,
+not validation of reconstruction or calibration on real GEp data.

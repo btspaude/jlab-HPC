@@ -19,6 +19,7 @@ There are mainly four different kind of scripts present in this repository:
 ## 2. Processes:
 Here is a list of processess that can be executed using the scripts present in this repo:
 1. raw data reconstruction (replay): Use `sbs-replay-main.sh` script. This will work for all SBS experiments
+   - For GEp replay with CDet, GEM tracking and HEEP branches in `cdet_`-prefixed ROOT files, use `cdet-replay-main.sh` or the plain run-list wrapper `cdet-replay-runs.sh`. See [CDet ROOT production](CDET_ROOTFILE_PRODUCTION.md) for setup and examples.
 2. SIMC simulation: Use `submit-simc-jobs.sh` script.
 3. g4sbs simulation: Use `submit-g4sbs-jobs.sh` script.
 4. digitization of simulated data (sbsdig): Use `submit-sbsdig-job.sh` script.

@@ -54,4 +54,4 @@ export SBS_REPLAY=/work/hallc/gep/brash/CDet_replay/git-repo/sbs_devel/SBS-repla
 # to be added to the left side of them, ie /cache/$GMN_DATA_PATH
 export GMN_DATA_PATH=halla/sbs/raw
 export GEN_DATA_PATH=halla/sbs/GEnII/raw
-export GEP_DARA_PATH=halla/sbs/GEp/raw
+export GEP_DATA_PATH=halla/sbs/GEp/raw
