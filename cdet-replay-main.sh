@@ -6,9 +6,10 @@ set -e
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 config="$script_dir/setenv.sh"
 dry_run=0
+assume_yes=0
 usage() {
     cat <<'EOF'
-Usage: cdet-replay-main.sh [--dry-run] [--config FILE] RUN_OR_LIST PREFIX FIRSTEVENT NEVENTS MAX_SEGMENT SEGMENTS_PER_JOB RUN_ON_IFARM OUTDIR [WORKFLOW]
+Usage: cdet-replay-main.sh [--dry-run] [--yes] [--config FILE] RUN_OR_LIST PREFIX FIRSTEVENT NEVENTS MAX_SEGMENT SEGMENTS_PER_JOB RUN_ON_IFARM [OUTDIR [WORKFLOW]]
 
 RUN_OR_LIST: a run number, or a text file with one run per line (comments OK).
 PREFIX: gep5. GEMs and HEEP are enabled; each segment/stream gets its own job.
@@ -16,8 +17,11 @@ FIRSTEVENT: 1 for the first physics event (0 is accepted for SBS compatibility).
 NEVENTS: -1 for all events, otherwise a positive event count per job.
 MAX_SEGMENT: last segment number, inclusive; scanning starts at segment 0.
 SEGMENTS_PER_JOB: must be 1 for the GEp per-segment, per-stream workflow.
-RUN_ON_IFARM: 0 = SWIF2 (WORKFLOW required), 1 = serial local execution.
-OUTDIR: output directory containing rootfiles/ and logs/.
+RUN_ON_IFARM: 0 = SWIF2, 1 = serial local execution.
+OUTDIR: optional; defaults to the last confirmed output directory.
+WORKFLOW: optional; defaults to a new name based on the run and current time.
+Confirm the displayed settings with y, or enter n to change them.
+--yes accepts the displayed settings without prompting (for unattended use).
 --dry-run validates and prints commands without submitting or creating output.
 EOF
 }
@@ -25,15 +29,16 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 while [[ $# -gt 0 ]]; do
     case $1 in
         --dry-run) dry_run=1; shift ;;
+        --yes|-y) assume_yes=1; shift ;;
         --config) [[ $# -ge 2 ]] || die '--config needs a filename'; config=$2; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         --*) die "Unknown option: $1" ;;
         *) break ;;
     esac
 done
-[[ $# -eq 8 || $# -eq 9 ]] || { usage >&2; exit 1; }
+[[ $# -ge 7 && $# -le 9 ]] || { usage >&2; exit 1; }
 run_input=$1; prefix=$2; firstevent=$3; nevents=$4
-maxsegment=$5; segments_per_job=$6; run_on_ifarm=$7; outdir=$8
+maxsegment=$5; segments_per_job=$6; run_on_ifarm=$7; outdir=${8:-}
 workflow=${9:-}
 [[ $prefix == gep5 ]] || die 'This entry point uses the GEp replay; PREFIX must be gep5.'
 uint() { [[ $1 =~ ^[0-9]{1,9}$ ]]; }
@@ -49,11 +54,6 @@ if [[ $nevents != -1 ]]; then
     (( nevents > 0 )) || die 'NEVENTS must be -1 or positive.'
 fi
 [[ $run_on_ifarm == 0 || $run_on_ifarm == 1 ]] || die 'RUN_ON_IFARM must be 0 or 1.'
-[[ -n $outdir ]] || die 'OUTDIR cannot be empty.'
-[[ $outdir == /* ]] || outdir="$PWD/$outdir"
-if [[ $run_on_ifarm == 0 ]]; then
-    [[ $workflow =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die 'Supply a workflow name using letters, numbers, dots, underscores or hyphens.'
-fi
 
 # Validate the entire list before creating a workflow. Never feed the run list
 # to a child process's stdin, or it could consume the following run numbers.
@@ -92,6 +92,46 @@ source "$config"
 if [[ $useJLABENV == 1 ]]; then
     [[ -f $ANALYZER/bin/setup.sh && -n $JLABENV ]] || die 'Set ANALYZER and JLABENV in the environment file.'
 fi
+
+# Remember only the output directory, as plain text (never source saved data).
+# Explicit arguments override the saved directory and environment defaults.
+defaults_file=${CDET_DEFAULTS_FILE:-$script_dir/.cdet-replay-outdir}
+if [[ -z $outdir && -f $defaults_file ]]; then
+    IFS= read -r outdir < "$defaults_file" || true
+fi
+outdir=${outdir:-${CDET_OUT_DIR:-${OUT_DIR:-/volatile/halla/sbs/$USER/cdet}}}
+[[ $outdir == /* ]] || outdir="$PWD/$outdir"
+if [[ -z $workflow ]]; then
+    workflow_run=batch
+    if (( ${#runs[@]} == 1 )); then workflow_run=${runs[0]}; fi
+    workflow="cdet_${workflow_run}_$(date +%Y%m%d_%H%M%S)"
+fi
+while true; do
+    if [[ $run_on_ifarm == 0 ]]; then printf 'Workflow: %s\n' "$workflow"; fi
+    printf 'Output directory: %s\n' "$outdir"
+    if (( dry_run || assume_yes )); then break; fi
+    printf 'Do they look good? [y/n] '
+    IFS= read -r answer || die 'No confirmation received; nothing submitted. Use --yes for unattended execution.'
+    case $answer in
+        [Yy]|[Yy][Ee][Ss]) break ;;
+        [Nn]|[Nn][Oo])
+            if [[ $run_on_ifarm == 0 ]]; then
+                printf 'Enter desired workflow name (Enter keeps current): '
+                IFS= read -r replacement || die 'No workflow name received; nothing submitted.'
+                workflow=${replacement:-$workflow}
+            fi
+            printf 'Enter desired output directory (Enter keeps current): '
+            IFS= read -r replacement || die 'No output directory received; nothing submitted.'
+            outdir=${replacement:-$outdir}
+            [[ $outdir == /* ]] || outdir="$PWD/$outdir"
+            ;;
+        *) echo 'Please enter y or n.' ;;
+    esac
+done
+[[ $outdir != *$'\n'* && $outdir != *$'\r'* ]] || die 'OUTDIR must be a single-line path.'
+if [[ $run_on_ifarm == 0 ]]; then
+    [[ $workflow =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die 'Supply a workflow name using letters, numbers, dots, underscores or hyphens.'
+fi
 data_path=${GEP_DATA_PATH:-${GEP_DARA_PATH:-halla/sbs/GEp/raw}}
 # Root overrides are useful for an alternate mounted raw-data store and tests.
 mss_dir="${CDET_MSS_ROOT:-/mss}/${data_path#/}"
@@ -107,12 +147,20 @@ for run in "${runs[@]}"; do
 done
 
 execute() {
-    printf '%q ' "$@"; printf '\n'
-    if (( ! dry_run )); then "$@" < /dev/null; fi
+    if (( dry_run )); then
+        printf '%q ' "$@"; printf '\n'
+    else
+        "$@" < /dev/null
+    fi
 }
 if (( ! dry_run )); then
     if [[ $run_on_ifarm == 0 ]]; then command -v swif2 >/dev/null || die 'swif2 is not available.'; fi
     mkdir -p "$outdir/rootfiles" "$outdir/logs"
+    saved_tmp=$(mktemp "${defaults_file}.XXXXXX") || die "Cannot save output directory to $defaults_file"
+    if ! printf '%s\n' "$outdir" > "$saved_tmp" || ! mv -- "$saved_tmp" "$defaults_file"; then
+        rm -f -- "$saved_tmp"
+        die "Cannot save output directory to $defaults_file"
+    fi
 fi
 if [[ $run_on_ifarm == 0 ]]; then execute swif2 create "$workflow"; fi
 submit_options=()
@@ -122,5 +170,7 @@ for run in "${runs[@]}"; do
 done
 if [[ $run_on_ifarm == 0 ]]; then
     execute swif2 run "$workflow"
-    execute swif2 status "$workflow"
+    if (( ! dry_run )); then
+        printf 'Workflow started: %s\nCheck status: swif2 status %s\n' "$workflow" "$workflow"
+    fi
 fi

@@ -52,6 +52,34 @@ other relative to their own directory and do not depend on `SCRIPT_DIR`.
 Use `--config /path/to/environment.sh` to source an alternative configuration.
 Use a working directory without whitespace for ROOT/ACLiC compilation.
 
+## Confirming and remembering the output directory
+
+Before a normal submission, main shows the workflow name and output directory:
+
+```text
+Workflow: cdet_calib_v1
+Output directory: /volatile/halla/sbs/<username>/cdet
+Do they look good? [y/n]
+```
+
+Enter `y` to proceed. Enter `n` to type a different workflow name and output
+directory, then confirm the updated values. Pressing Enter at an edit prompt
+keeps that value. Local/ifarm mode only asks about the output directory.
+If input ends without confirmation, nothing is submitted.
+
+The confirmed output directory is saved as plain text in
+`.cdet-replay-outdir` beside the scripts, after input checks pass. This local
+file is ignored by Git and reused when you omit the output argument. Explicit
+arguments take precedence. Without a saved value, the fallback is `CDET_OUT_DIR`,
+then `OUT_DIR`, then `/volatile/halla/sbs/$USER/cdet`. You may set `CDET_OUT_DIR`
+in your environment file. `CDET_DEFAULTS_FILE` can select a different save-file
+path in an existing writable directory.
+
+An omitted workflow name defaults to `cdet_<run>_<timestamp>` for one run or
+`cdet_batch_<timestamp>` for a list. Workflow names are not saved/reused.
+Use `--yes` to accept settings without a prompt in unattended scripts.
+`--dry-run` previews commands without prompting, submitting, or saving defaults.
+
 The SBS-replay checkout on the farm must contain the CDet-capable GEp macro
 and output definitions described above, and the required calibration databases.
 Changing the filename cannot add detector information. The runner checks each
@@ -86,15 +114,24 @@ Duplicate runs and malformed lines are rejected before any submission.
 # Preview commands and inputs without creating directories or submitting jobs:
 ./cdet-replay-runs.sh --dry-run my_runs.txt cdet_calib_v1 /volatile/halla/sbs/$USER/cdet_calib_v1
 
-# Submit and start one workflow containing all runs:
+# Confirm the settings, then submit and start one workflow containing all runs:
 ./cdet-replay-runs.sh my_runs.txt cdet_calib_v1 /volatile/halla/sbs/$USER/cdet_calib_v1
 ```
 
 The wrapper interface is:
 
 ```text
-cdet-replay-runs.sh [--dry-run] [--config FILE] RUNS.txt WORKFLOW OUTDIR [MAX_SEGMENT [SEGMENTS_PER_JOB [NEVENTS [RUN_ON_IFARM]]]]
+cdet-replay-runs.sh [--dry-run] [--yes] [--config FILE] RUNS.txt [WORKFLOW [OUTDIR [MAX_SEGMENT [SEGMENTS_PER_JOB [NEVENTS [RUN_ON_IFARM]]]]]]
 ```
+
+After saving your preferred output directory, you can simply run:
+
+```bash
+./cdet-replay-runs.sh my_runs.txt
+```
+
+Review the proposed workflow and remembered directory, then enter `y` or `n`.
+Existing commands with explicit workflow/output arguments still show the prompt.
 
 Defaults are last segment **100 inclusive**, **one segment and one stream per
 job**, **all events** (`-1`), and **SWIF2** (`0`). First physics event is 1.
@@ -106,22 +143,23 @@ For example, request segments 0–20, each split into its available streams:
 ./cdet-replay-runs.sh my_runs.txt cdet_calib_v2 /volatile/halla/sbs/$USER/cdet_calib_v2 20 1
 ```
 
-Use a new workflow name and output directory for each production pass.
-ROOT files already present at the destination are not overwritten.
+Use a new workflow name for each production pass. The saved output directory
+can be reused for different runs; change it when replaying the same data with
+the same filename settings. Existing ROOT files are not overwritten.
 
 ## Replay a single run
 
 The main entry point follows the SBS argument order through `RUN_ON_IFARM`,
-then takes explicit output/workflow settings. It has no interactive prompts:
+then takes optional output/workflow settings with an interactive confirmation:
 
 ```text
-cdet-replay-main.sh [--dry-run] [--config FILE] RUN_OR_LIST PREFIX FIRSTEVENT NEVENTS MAX_SEGMENT SEGMENTS_PER_JOB RUN_ON_IFARM OUTDIR [WORKFLOW]
+cdet-replay-main.sh [--dry-run] [--yes] [--config FILE] RUN_OR_LIST PREFIX FIRSTEVENT NEVENTS MAX_SEGMENT SEGMENTS_PER_JOB RUN_ON_IFARM [OUTDIR [WORKFLOW]]
 ```
 
 `PREFIX` must be `gep5`. GEMs and HEEP are always enabled in this entry point.
 `NEVENTS` is a per-job limit, not a total shared among jobs. `FIRSTEVENT=1`
 starts with the first physics event; 0 is accepted for SBS script compatibility.
-`WORKFLOW` is required for SWIF2 and ignored for local execution.
+`WORKFLOW` is generated when omitted and ignored for local execution.
 
 ```bash
 # Small ifarm test: segment 0, up to 10,000 events per stream, run serially:
@@ -129,6 +167,9 @@ starts with the first physics event; 0 is accepted for SBS script compatibility.
 
 # Farm: all events, segments 0–100, one job per segment/stream:
 ./cdet-replay-main.sh 5710 gep5 1 -1 100 1 0 /volatile/halla/sbs/$USER/cdet_v1 cdet_5710_v1
+
+# Use the saved output directory and confirm/edit the proposed settings:
+./cdet-replay-main.sh 5710 gep5 1 -1 100 1 0
 ```
 
 ## Staging and output
@@ -173,6 +214,12 @@ in each log filename. Failed jobs exit nonzero and
 retain their private files for diagnosis (farm retention still depends on
 SWIF2). If an `add-job` call fails, the script stops without starting the
 partially populated workflow. Review its state before retrying.
+
+Normal submission prints the workflow/output settings, job counts, run/segment/
+stream labels, and SWIF2's own responses (including job IDs). Full submission
+commands and resource arguments are printed only with `--dry-run`. The scripts
+do not automatically print the detailed workflow status report. Request it when
+needed:
 
 ```bash
 swif2 status cdet_calib_v1

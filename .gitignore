@@ -1,2 +1,4 @@
 rootfiles/*
 __pycache__/
+.cdet-replay-outdir
+.cdet-replay-outdir.*

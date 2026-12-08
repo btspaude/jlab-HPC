@@ -60,8 +60,11 @@ if [[ $mode == check ]]; then
     exit 0
 fi
 execute() {
-    printf '%q ' "$@"; printf '\n'
-    if [[ $mode != dry-run ]]; then "$@" < /dev/null; fi
+    if [[ $mode == dry-run ]]; then
+        printf '%q ' "$@"; printf '\n'
+    else
+        "$@" < /dev/null
+    fi
 }
 for ((job=0; job<${#job_segments[@]}; job++)); do
     segment=${job_segments[job]}; stream=${job_streams[job]}
@@ -74,6 +77,9 @@ for ((job=0; job<${#job_segments[@]}; job++)); do
         "$segment" 1 "$cache_dir" "$outdir" "$run_on_ifarm"
         "$analyzer" "$sbsoffline" "$sbs_replay" "$anaver" "$use_jlab_env" "$jlab_env" "$stream")
     if [[ $run_on_ifarm == 0 ]]; then
+        if [[ $mode != dry-run ]]; then
+            printf 'Adding job: run %s, segment %s, stream %s\n' "$run" "$segment" "$stream"
+        fi
         execute swif2 add-job -workflow "$workflow" -partition production \
             -name "cdet_${run}_segment${segment}_stream${stream}" -cores 1 \
             -disk 25GB -ram 3000MB -time 12h "${inputs[@]}" "${runner[@]}"

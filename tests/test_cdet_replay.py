@@ -51,10 +51,14 @@ import json, os, sys
 with open(os.environ['CDET_TEST_CALLS'], 'a') as f:
     f.write(json.dumps(sys.argv[1:]) + '\\n')
 if os.environ.get('CDET_TEST_FAIL_ADD') and sys.argv[1] == 'add-job':
+    print('submission failed', file=sys.stderr)
     sys.exit(7)
+if sys.argv[1] == 'add-job':
+    print('job_id: 12345')
 """)
+        self.defaults = self.base / "saved-outdir"
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
-                        CDET_TEST_CALLS=str(self.calls))
+                        CDET_TEST_CALLS=str(self.calls), CDET_DEFAULTS_FILE=str(self.defaults))
 
     def executable(self, name, contents):
         path = self.bin / name
@@ -68,13 +72,19 @@ if os.environ.get('CDET_TEST_FAIL_ADD') and sys.argv[1] == 'add-job':
                     (self.base / root / "raw" /
                      f"gep5_{run}.evio.{stream}.{segment}").touch()
 
-    def invoke(self, run="5710", dry=False, local=False, maxseg="10", group="1"):
+    def invoke(self, run="5710", dry=False, local=False, maxseg="10", group="1",
+               answers=None, saved=False):
         args = [str(REPO / "cdet-replay-main.sh")]
+        if answers is None:
+            args += ["--yes"]
         if dry:
             args += ["--dry-run"]
         args += ["--config", str(self.config), str(run), "gep5", "1", "-1",
-                 maxseg, group, "1" if local else "0", str(self.out), "cdet_test"]
+                 maxseg, group, "1" if local else "0"]
+        if not saved:
+            args += [str(self.out), "cdet_test"]
         return subprocess.run(args, cwd=self.base, env=self.env, text=True,
+                              input=answers,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def recorded(self):
@@ -103,9 +113,9 @@ if os.environ.get('CDET_TEST_FAIL_ADD') and sys.argv[1] == 'add-job':
         self.assertEqual(result.returncode, 0, result.stdout)
         calls = self.recorded()
         self.assertEqual([call[0] for call in calls],
-                         ["create"] + ["add-job"] * 15 + ["run", "status"])
+                         ["create"] + ["add-job"] * 15 + ["run"])
         pairs = [(segment, stream) for segment in [0, 1, 3, 4, 5] for stream in range(3)]
-        for call, (segment, stream) in zip(calls[1:-2], pairs):
+        for call, (segment, stream) in zip(calls[1:-1], pairs):
             at = next(i for i, arg in enumerate(call) if arg.endswith("run-cdet-gep-replay.sh"))
             self.assertEqual(call[at+1:at+7], ["5710", "-1", "1", "gep5", str(segment), "1"])
             self.assertEqual(call[at+16], str(stream))
@@ -137,19 +147,61 @@ if os.environ.get('CDET_TEST_FAIL_ADD') and sys.argv[1] == 'add-job':
         self.assertIn("swif2 add-job", result.stdout)
         self.assertFalse(self.calls.exists())
         self.assertFalse(self.out.exists())
+        self.assertFalse(self.defaults.exists())
+
+    def test_confirm_edit_and_reuse_saved_output_directory(self):
+        self.raw(5710, [0])
+        changed = self.base / "chosen output"
+        result = self.invoke(maxseg="0", answers=f"n\ncdet_changed\n{changed}\ny\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Do they look good? [y/n]", result.stdout)
+        self.assertEqual(self.defaults.read_text(), str(changed) + "\n")
+        self.assertFalse(self.out.exists())
+        self.assertTrue((changed / "rootfiles").is_dir())
+        calls = self.recorded()
+        self.assertEqual(calls[0], ["create", "cdet_changed"])
+        for call in calls[1:-1]:
+            at = next(i for i, arg in enumerate(call) if arg.endswith("run-cdet-gep-replay.sh"))
+            self.assertEqual(call[at+8], str(changed))
+            self.assertEqual(call[call.index("-workflow")+1], "cdet_changed")
+        result = self.invoke(maxseg="0", saved=True, dry=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"Output directory: {changed}", result.stdout)
+        self.assertIn("Workflow: cdet_5710_", result.stdout)
+        self.assertEqual(len(self.recorded()), len(calls))
+
+    def test_confirmation_yes_and_quiet_submission_keeps_job_ids(self):
+        self.raw(5710, [0])
+        result = self.invoke(maxseg="0", answers="y\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Workflow started: cdet_test", result.stdout)
+        self.assertIn("job_id: 12345", result.stdout)
+        self.assertIn("Adding job: run 5710, segment 0, stream 2", result.stdout)
+        for detail in ("-ram", "-disk", "-time", "run-cdet-gep-replay.sh"):
+            self.assertNotIn(detail, result.stdout)
+        self.assertNotIn("status", [call[0] for call in self.recorded()])
+
+    def test_unanswered_confirmation_does_not_save_or_submit(self):
+        self.raw(5710, [0])
+        result = self.invoke(maxseg="0", answers="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No confirmation received", result.stdout)
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(self.defaults.exists())
+        self.assertFalse(self.out.exists())
 
     def test_plain_list_wrapper_crlf_comments_and_unterminated_line(self):
         self.raw(5710, [0])
         self.raw(6077, [0])
         runs = self.base / "runs.txt"
         runs.write_bytes(b"# comment\r\n\r\n 05710 # inline\r\n6077")
-        result = subprocess.run([str(REPO / "cdet-replay-runs.sh"), "--config", str(self.config),
+        result = subprocess.run([str(REPO / "cdet-replay-runs.sh"), "--yes", "--config", str(self.config),
                                  str(runs), "cdet_test", str(self.out), "0"],
                                 cwd=self.base, env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.recorded()
-        self.assertEqual([c[0] for c in calls], ["create"] + ["add-job"] * 6 + ["run", "status"])
-        for call in calls[1:-2]:
+        self.assertEqual([c[0] for c in calls], ["create"] + ["add-job"] * 6 + ["run"])
+        for call in calls[1:-1]:
             self.assertEqual(call[call.index("-workflow")+1], "cdet_test")
 
     def test_reject_bad_lists_before_submission(self):
@@ -176,6 +228,7 @@ if os.environ.get('CDET_TEST_FAIL_ADD') and sys.argv[1] == 'add-job':
         result = self.invoke()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual([c[0] for c in self.recorded()], ["create", "add-job"])
+        self.assertIn("submission failed", result.stdout)
 
     def prepare_root(self, missing_heep=False):
         # Only replace unavailable JLab environment setup, not replay logic.
