@@ -96,53 +96,29 @@ data_path=${GEP_DATA_PATH:-${GEP_DARA_PATH:-halla/sbs/GEp/raw}}
 # Root overrides are useful for an alternate mounted raw-data store and tests.
 mss_dir="${CDET_MSS_ROOT:-/mss}/${data_path#/}"
 cache_dir="${CDET_CACHE_ROOT:-/cache}/${data_path#/}"
-scan_dir=$mss_dir
-[[ $run_on_ifarm == 0 ]] || scan_dir=$cache_dir
-[[ -d $scan_dir ]] || die "Raw-data directory does not exist: $scan_dir"
-
-# Plan every run before any submission, matching upstream's GEp split:
-# one job for every existing segment/stream file. Scan streams independently,
-# so a missing stream 0 file does not hide files in streams 1 or 2.
-job_runs=(); job_segments=(); job_streams=()
+# The submit script owns raw-file discovery and individual jobs. Check every
+# run before creating the shared workflow, then submit each run into it.
+submit_script="$script_dir/submit-cdet-gep-jobs.sh"
+submit_args=("$prefix" "$firstevent" "$nevents" "$maxsegment" "$run_on_ifarm"
+    "$outdir" "$workflow" "${ANALYZER:-}" "$SBSOFFLINE" "$SBS_REPLAY"
+    "$ANAVER" "$useJLABENV" "${JLABENV:-}" "$mss_dir" "$cache_dir")
 for run in "${runs[@]}"; do
-    [[ -f $scan_dir/${prefix}_${run}.evio.0.0 ]] || die "Missing required first file: $scan_dir/${prefix}_${run}.evio.0.0"
-    for ((segment=0; segment<=maxsegment; segment++)); do
-        for ((stream=0; stream<=2; stream++)); do
-            if [[ -f $scan_dir/${prefix}_${run}.evio.${stream}.${segment} ]]; then
-                job_runs+=("$run"); job_segments+=("$segment"); job_streams+=("$stream")
-            fi
-        done
-    done
+    "$submit_script" --check "$run" "${submit_args[@]}" < /dev/null
 done
 
 execute() {
     printf '%q ' "$@"; printf '\n'
     if (( ! dry_run )); then "$@" < /dev/null; fi
 }
-echo "Planned ${#job_runs[@]} job(s) for ${#runs[@]} run(s), one job per segment/stream; GEMs and HEEP enabled."
 if (( ! dry_run )); then
     if [[ $run_on_ifarm == 0 ]]; then command -v swif2 >/dev/null || die 'swif2 is not available.'; fi
     mkdir -p "$outdir/rootfiles" "$outdir/logs"
 fi
 if [[ $run_on_ifarm == 0 ]]; then execute swif2 create "$workflow"; fi
-for ((job=0; job<${#job_runs[@]}; job++)); do
-    run=${job_runs[job]}; segment=${job_segments[job]}; stream=${job_streams[job]}
-    firstfile=${prefix}_${run}.evio.0.0
-    inputs=(-input "$cache_dir/$firstfile" "mss:$mss_dir/$firstfile")
-    file=${prefix}_${run}.evio.${stream}.${segment}
-    if [[ $file != "$firstfile" ]]; then
-        inputs+=(-input "$cache_dir/$file" "mss:$mss_dir/$file")
-    fi
-    runner=("$script_dir/run-cdet-gep-replay.sh" "$run" "$nevents" "$firstevent" "$prefix"
-        "$segment" 1 "$cache_dir" "$outdir" "$run_on_ifarm"
-        "${ANALYZER:-}" "$SBSOFFLINE" "$SBS_REPLAY" "$ANAVER" "$useJLABENV" "${JLABENV:-}" "$stream")
-    if [[ $run_on_ifarm == 0 ]]; then
-        execute swif2 add-job -workflow "$workflow" -partition production \
-            -name "cdet_${run}_segment${segment}_stream${stream}" -cores 1 \
-            -disk 25GB -ram 3000MB -time 12h "${inputs[@]}" "${runner[@]}"
-    else
-        execute "${runner[@]}"
-    fi
+submit_options=()
+if (( dry_run )); then submit_options+=(--dry-run); fi
+for run in "${runs[@]}"; do
+    "$submit_script" "${submit_options[@]}" "$run" "${submit_args[@]}" < /dev/null
 done
 if [[ $run_on_ifarm == 0 ]]; then
     execute swif2 run "$workflow"

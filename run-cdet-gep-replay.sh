@@ -1,8 +1,8 @@
 #!/bin/bash
 # Full GEp reconstruction, including CDet pulse output, GEMs and HEEP.
-# Called by cdet-replay-main.sh; the older run-cdet-replay.sh is CDet-only.
+# Called by submit-cdet-gep-jobs.sh; the older run-cdet-replay.sh is CDet-only.
 set -eo pipefail
-[[ $# -eq 16 ]] || { echo "Expected 16 arguments from cdet-replay-main.sh" >&2; exit 1; }
+[[ $# -eq 16 ]] || { echo "Expected 16 arguments from submit-cdet-gep-jobs.sh" >&2; exit 1; }
 runnum=$1; nevents=$2; firstevent=$3; prefix=$4; firstsegment=$5; nsegments=$6
 export DATA_DIR=$7
 outdir=$8; run_on_ifarm=$9

@@ -5,10 +5,21 @@ The recommended GEp workflow is:
 ```text
 cdet-replay-runs.sh (plain run-number list)
     -> cdet-replay-main.sh (single run or list; SWIF2 or ifarm)
-        -> run-cdet-gep-replay.sh
-            -> SBS-replay/replay/replay_gep.C
-                -> cdet_gep5_*.root
+        -> submit-cdet-gep-jobs.sh (adds each run's segment/stream jobs)
+            -> run-cdet-gep-replay.sh (executes one replay job)
+                -> SBS-replay/replay/replay_gep.C
+                    -> cdet_gep5_*.root
 ```
+
+This matches the SBS main -> submit -> run structure. The main script reads
+configuration, validates the run list, prepares output directories, and
+creates/starts the shared workflow. It calls the submit script once per run
+to add jobs (or execute them serially on ifarm). The submit script discovers
+raw files and builds each job's staging and runner arguments; it never creates
+or starts a workflow. Main first calls its `--check` mode for every run so a
+missing required input is caught before workflow creation. User commands below
+still use the main script or the run-list wrapper; the submit interface is
+normally supplied automatically by main.
 
 This uses the **full GEp replay**, with GEMs enabled (`dogems=1`), tracking
 enabled (`nontrackingmode=0`), and full output (`requiretrack=0`). In the

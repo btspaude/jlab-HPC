@@ -80,6 +80,23 @@ if os.environ.get('CDET_TEST_FAIL_ADD') and sys.argv[1] == 'add-job':
     def recorded(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
 
+    def test_submit_script_checks_then_adds_jobs_without_managing_workflow(self):
+        self.raw(5710, [0])
+        script = str(REPO / "submit-cdet-gep-jobs.sh")
+        args = ["5710", "gep5", "1", "-1", "0", "0", str(self.out), "cdet_test",
+                "", str(self.offline), str(self.replay), "test", "0", "test",
+                str(self.base / "mss/raw"), str(self.base / "cache/raw")]
+        check = subprocess.run([script, "--check", *args], cwd=self.base,
+                               env=self.env, text=True, capture_output=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("3 job(s)", check.stdout)
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(self.out.exists())
+        submit = subprocess.run([script, *args], cwd=self.base,
+                                env=self.env, text=True, capture_output=True)
+        self.assertEqual(submit.returncode, 0, submit.stdout + submit.stderr)
+        self.assertEqual([call[0] for call in self.recorded()], ["add-job"] * 3)
+
     def test_one_job_per_segment_stream_with_only_its_input_and_run_header(self):
         self.raw(5710, [0, 1, 3, 4, 5])
         result = self.invoke()
